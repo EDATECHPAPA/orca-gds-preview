@@ -1,6 +1,50 @@
 export type Point = [number, number]
 export type Element = { kind: string; layer: number; datatype: number; xy: Point[]; width: number; name: string; text: string; reflect: boolean; mag: number; angle: number; cols: number; rows: number; absoluteMag: boolean; absoluteAngle: boolean; pathType: number; beginExt: number; endExt: number }
 export type Layout = { cells: Map<string, Element[]>; layers: string[]; top: string; units: number[] }
+export type LayoutFormat = 'gds' | 'oasis'
+export type RawWasmLayout = { top: string; layers: string[]; units: Float64Array | number[]; cells: [string, Element[]][] }
+
+const OASIS_MAGIC_BYTES = [0x25, 0x53, 0x45, 0x4d, 0x49, 0x2d, 0x4f, 0x41, 0x53, 0x49, 0x53] // %SEMI-OASIS
+let oasisParser: ((bytes: Uint8Array, fileType?: string) => Layout) | null = null
+
+export function setOasisParser(parser: ((bytes: Uint8Array, fileType?: string) => Layout) | null) {
+  oasisParser = parser
+}
+
+export function isOasisBytes(input: ArrayBuffer | Uint8Array): boolean {
+  const bytes = input instanceof Uint8Array ? input : new Uint8Array(input)
+  if (bytes.length < OASIS_MAGIC_BYTES.length) return false
+  for (let i = 0; i < OASIS_MAGIC_BYTES.length; i++) {
+    if (bytes[i] !== OASIS_MAGIC_BYTES[i]) return false
+  }
+  return true
+}
+
+export function isOasisFileType(fileType?: string): boolean {
+  if (!fileType) return false
+  const lower = fileType.trim().toLowerCase()
+  return lower === 'oas' || lower === '.oas' || lower.endsWith('.oas')
+}
+
+export function detectLayoutFormat(input: ArrayBuffer | Uint8Array, fileType?: string): LayoutFormat {
+  if (isOasisBytes(input) || isOasisFileType(fileType)) return 'oasis'
+  return 'gds'
+}
+
+export function layoutFromWasm(raw: RawWasmLayout): Layout {
+  const cells = new Map<string, Element[]>()
+  for (const [name, elements] of raw.cells) cells.set(name, elements)
+  return { cells, layers: Array.from(raw.layers), top: raw.top, units: Array.from(raw.units) }
+}
+
+export function parseLayout(input: ArrayBuffer | Uint8Array, fileType?: string): Layout {
+  const bytes = input instanceof Uint8Array ? input : new Uint8Array(input)
+  if (detectLayoutFormat(bytes, fileType) === 'oasis') {
+    if (!oasisParser) throw new Error('OASIS parser requires the WASM module to be initialized.')
+    return oasisParser(bytes, fileType)
+  }
+  return parseGds(bytes)
+}
 const kinds: Record<number, string> = {8:'boundary', 9:'path', 10:'sref', 11:'aref', 12:'text', 45:'box', 21:'node'}
 const fresh = (kind: string): Element => ({kind, layer:0, datatype:0, xy:[], width:0, name:'', text:'', reflect:false, mag:1, angle:0, cols:1, rows:1, absoluteMag:false, absoluteAngle:false, pathType:0, beginExt:0, endExt:0})
 function real8(v: DataView, p: number): number {
@@ -64,8 +108,101 @@ export function parseGds(input: ArrayBuffer | Uint8Array): Layout {
   return {cells,layers:[...layers].sort((a,b)=>{const [x,y]=a.split(':').map(Number),[u,w]=b.split(':').map(Number); return x-u || y-w}),top,units}
 }
 type Matrix = [number,number,number,number,number,number]
-export type Shape = { element: Element; points: Point[]; scale: number; angle: number; reflect: boolean }
-export function shapes(layout: Layout, root: string): Shape[] {
+export type Shape = { element: Element; points: Point[]; scale: number; angle: number; reflect: boolean; cell?: string }
+export type ShapesOptions = { maxDepth?: number | null; boxMode?: boolean }
+
+function transformAabb2d(m: Matrix, aabb: [number, number, number, number]): [number, number, number, number] {
+  const corners: Point[] = [
+    [aabb[0], aabb[1]],
+    [aabb[2], aabb[1]],
+    [aabb[2], aabb[3]],
+    [aabb[0], aabb[3]],
+  ]
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+  for (const [cx, cy] of corners) {
+    const tx = m[0] * cx + m[2] * cy + m[4]
+    const ty = m[1] * cx + m[3] * cy + m[5]
+    if (!Number.isFinite(tx) || !Number.isFinite(ty)) {
+      throw new Error('Transform overflow: coordinates are not finite.')
+    }
+    minX = Math.min(minX, tx); minY = Math.min(minY, ty)
+    maxX = Math.max(maxX, tx); maxY = Math.max(maxY, ty)
+  }
+  return [minX, minY, maxX, maxY]
+}
+
+function unionAabb2d(
+  a: [number, number, number, number] | null,
+  b: [number, number, number, number],
+): [number, number, number, number] {
+  if (!a) return b
+  return [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])]
+}
+
+/** Computes the hierarchical local bounding box of every cell in `layout` (cycle-safe, memoized). */
+export function computeCellLocalBounds(layout: Layout): Map<string, [number, number, number, number] | null> {
+  const memo = new Map<string, [number, number, number, number] | null>()
+  const visiting = new Set<string>()
+
+  function solve(name: string): [number, number, number, number] | null {
+    if (memo.has(name)) return memo.get(name)!
+    if (visiting.has(name)) return null
+    const elements = layout.cells.get(name)
+    if (!elements) return null
+    visiting.add(name)
+
+    let acc: [number, number, number, number] | null = null
+    for (const e of elements) {
+      if (e.kind === 'sref' || e.kind === 'aref') {
+        const childBounds = solve(e.name)
+        if (!childBounds || !e.xy.length) continue
+        const rad = e.angle * Math.PI / 180
+        const mag = e.mag
+        if (!Number.isFinite(mag) || mag <= 0 || !Number.isFinite(rad)) continue
+        const c = Math.cos(rad) * mag, s = Math.sin(rad) * mag, f = e.reflect ? -1 : 1
+        const origin = e.xy[0]
+        if (e.kind === 'aref' && e.xy.length >= 3) {
+          const cols = Math.max(1, e.cols), rows = Math.max(1, e.rows)
+          const colDx = (e.xy[1][0] - origin[0]) / cols, colDy = (e.xy[1][1] - origin[1]) / cols
+          const rowDx = (e.xy[2][0] - origin[0]) / rows, rowDy = (e.xy[2][1] - origin[1]) / rows
+          const colEnds = cols > 1 ? [0, cols - 1] : [0]
+          const rowEnds = rows > 1 ? [0, rows - 1] : [0]
+          for (const row of rowEnds) {
+            for (const col of colEnds) {
+              const tx = origin[0] + colDx * col + rowDx * row
+              const ty = origin[1] + colDy * col + rowDy * row
+              acc = unionAabb2d(acc, transformAabb2d([c, s, -s * f, c * f, tx, ty], childBounds))
+            }
+          }
+        } else {
+          acc = unionAabb2d(acc, transformAabb2d([c, s, -s * f, c * f, origin[0], origin[1]], childBounds))
+        }
+      } else if (e.xy.length) {
+        const pad = e.kind === 'path'
+          ? (Math.abs(e.width) / 2 + (e.pathType === 4 ? Math.max(Math.abs(e.beginExt), Math.abs(e.endExt)) : 0))
+          : 0
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+        for (const [x, y] of e.xy) {
+          minX = Math.min(minX, x - pad); minY = Math.min(minY, y - pad)
+          maxX = Math.max(maxX, x + pad); maxY = Math.max(maxY, y + pad)
+        }
+        if (Number.isFinite(minX)) acc = unionAabb2d(acc, [minX, minY, maxX, maxY])
+      }
+    }
+
+    visiting.delete(name)
+    memo.set(name, acc)
+    return acc
+  }
+
+  for (const name of layout.cells.keys()) solve(name)
+  return memo
+}
+
+export function shapes(layout: Layout, root: string, options?: ShapesOptions): Shape[] {
+  const maxDepth = options?.maxDepth ?? null
+  const boxMode = options?.boxMode ?? false
+  const cellBounds = maxDepth !== null && boxMode ? computeCellLocalBounds(layout) : null
   const result: Shape[]=[]; let visits=0, points=0
   function checked(x:number, y:number): Point { if (!Number.isFinite(x) || !Number.isFinite(y)) throw new Error('Transform overflow: coordinates are not finite.'); return [x,y] }
   function walk(name:string, m:Matrix, stack:Set<string>) {
@@ -73,6 +210,22 @@ export function shapes(layout: Layout, root: string): Shape[] {
     if (stack.size >= 128) throw new Error('Cell hierarchy is too deep to preview.')
     if (stack.has(name)) throw new Error(`Cyclic cell reference: ${name}`)
     const elements=layout.cells.get(name); if (!elements) throw new Error(`Missing referenced cell: ${name}`)
+    const depth = stack.size
+    if (maxDepth !== null && depth > maxDepth) {
+      if (boxMode && cellBounds) {
+        const local = cellBounds.get(name)
+        if (local) {
+          const p0 = checked(m[0]*local[0]+m[2]*local[1]+m[4], m[1]*local[0]+m[3]*local[1]+m[5])
+          const p1 = checked(m[0]*local[2]+m[2]*local[1]+m[4], m[1]*local[2]+m[3]*local[1]+m[5])
+          const p2 = checked(m[0]*local[2]+m[2]*local[3]+m[4], m[1]*local[2]+m[3]*local[3]+m[5])
+          const p3 = checked(m[0]*local[0]+m[2]*local[3]+m[4], m[1]*local[0]+m[3]*local[3]+m[5])
+          const parentScale=Math.hypot(m[0],m[1]), parentAngle=Math.atan2(m[1],m[0]), parentReflect=(m[0]/parentScale*m[3]/parentScale-m[1]/parentScale*m[2]/parentScale)<0
+          const boxElem = { ...fresh('cell_box'), name }
+          result.push({ element: boxElem, points: [p0, p1, p2, p3, p0], scale: parentScale, angle: parentAngle, reflect: parentReflect, cell: name })
+        }
+      }
+      return
+    }
     const next=new Set(stack); next.add(name)
     for (const e of elements) {
       if (e.kind==='sref' || e.kind==='aref') {
@@ -93,7 +246,7 @@ export function shapes(layout: Layout, root: string): Shape[] {
         const textScale=e.kind==='text'?(e.absoluteMag?e.mag:parentScale*e.mag):parentScale
         const textAngle=e.kind==='text'?(e.absoluteAngle?e.angle*Math.PI/180:parentAngle+(parentReflect?-1:1)*e.angle*Math.PI/180):parentAngle
         if (!Number.isFinite(textScale) || textScale <= 0 || !Number.isFinite(textAngle)) throw new Error('Transform overflow: invalid magnification or angle.')
-        result.push({element:e,points:e.xy.map(([x,y])=>checked(m[0]*x+m[2]*y+m[4],m[1]*x+m[3]*y+m[5])),scale:textScale,angle:textAngle,reflect:parentReflect !== (e.kind==='text' && e.reflect)})
+        result.push({element:e,points:e.xy.map(([x,y])=>checked(m[0]*x+m[2]*y+m[4],m[1]*x+m[3]*y+m[5])),scale:textScale,angle:textAngle,reflect:parentReflect !== (e.kind==='text' && e.reflect),cell:name})
         if(result.length>1000000) throw new Error('Layout is too large to preview.')
       }
     }

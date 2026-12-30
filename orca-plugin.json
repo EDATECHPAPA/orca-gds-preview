@@ -2,11 +2,11 @@
   "manifestVersion": 2,
   "id": "gds-preview",
   "name": "GDS Preview",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "license": "MIT",
-  "description": "View GDSII layouts offline.",
+  "description": "View GDSII and OASIS layouts offline.",
   "engines": { "orca": ">=1.4.248" },
   "execution": "sandboxed-ui",
   "pluginApi": 1,
-  "contributes": { "customEditors": [{ "id": "gds-preview", "title": "GDS Preview", "extensions": [".gds", ".gds2", ".gdsii"], "entry": "editor/main.ts", "contentKind": "bytes", "frame": "isolated" }] }
+  "contributes": { "customEditors": [{ "id": "gds-preview", "title": "GDS Preview", "extensions": [".gds", ".gds2", ".gdsii", ".oas"], "entry": "editor/main.ts", "contentKind": "bytes", "frame": "isolated" }] }
 }

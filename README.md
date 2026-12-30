@@ -1,11 +1,37 @@
 # GDS Preview
 
-An offline, read-only GDSII custom editor for Orca desktop 1.4.248 or later. Open a `.gds`, `.gds2`, or `.gdsii` file in the workspace to preview it. No network access or external assets are used.
+An offline, read-only GDSII & OASIS custom editor for Orca desktop 1.4.248 or later. Open a `.gds`, `.gds2`, `.gdsii`, or `.oas` file in the workspace to preview it. No network access or external assets are used.
 
-Choose any cell from the cell menu. Drag to pan, use the mouse wheel to zoom, and select **Zoom to fit** to reset the view. Toggle individual layer:datatype pairs or use **All on** and **All off**. The preview follows changes made to the file outside the editor.
+Choose any cell from the cell menu. Drag to pan, use the mouse wheel to zoom, and select **Zoom to fit** to reset the view. Toggle individual `layer:datatype` pairs or use **All on** and **All off**. The preview follows changes made to the file outside the editor.
 
-The parser reads binary GDSII structures, boundaries, paths, text, single and array references, layers, coordinates, widths, path caps and extensions, and reference and text transforms. Unsupported records are skipped. Missing or cyclic references and malformed files produce a message instead of crashing the editor. Text is shown as a label; this is a preview rather than a sign-off geometry tool.
+Interactive inspection tools:
+- **Cell Hierarchy Tree & Search**: Browse the collapsible parent-to-child SREF/AREF cell hierarchy in the sidebar, filter cells by name with live search (preserving ancestor paths), click any cell to highlight and zoom/center on its instances, or double-click / click `↗` to open it as the root cell.
+- **Display Depth & Box Mode**: Limit hierarchy expansion with the **Depth** selector (`All`, `0..N`) and toggle **Box mode** to render collapsed deep subcells as bounding-box frames with labels instead of expanding their internal geometry (in both `wgpu` and Canvas 2D fallback modes).
+- **Ruler / Measure (`K`)**: Toggle from the toolbar or press `K`, then click two points to measure ΔX, ΔY, and Euclidean distance in user units (μm from GDS units). Supports multiple rulers; press `Esc` or click **Clear rulers** to clear.
+- **Layer styles (`.lyp` / `.json`)**: Click **Load style** to import KLayout `.lyp` (XML) or JSON layer mapping files (fill color, opacity, outline color/visibility, and layer names) applied directly to the `wgpu` shader palette and layer sidebar.
+- **Go to XY & Click-to-Inspect**: Enter `x, y` coordinates in the toolbar to center the camera on a point, or click any visible shape in normal mode to inspect its cell name, element kind, `layer:datatype`, bounding box, and dimensions.
 
-The test suite constructs a sample library in memory with a `TOP` cell containing a path on layer 2:1 and a reference to a `LEAF` cell with a polygon on layer 1:0.
+## Architecture (v0.2.0)
 
-Run `orca plugin validate . --json`, `orca plugin check . --json`, and `orca plugin test . --json` to verify the plugin.
+- **Rust + WASM core (`rust/`, compiled to `editor/pkg/`)**:
+  - Strict binary GDSII parser & validator (`rust/src/gds.rs`) matching `editor/gds.ts` and pure-Rust OASIS SEMI P39 parser (`rust/src/oasis.rs`) with `%SEMI-OASIS` magic / `.oas` auto-detection, RFC 1951 `CBLOCK` decompression, units, cells, rectangles, polygons, trapezoids/ctrapezoids, paths, text, circles, placements, and repetitions mapped into the shared `Layout` IR.
+  - Hybrid cell-local tessellation (`rust/src/tessellate.rs`): fast-path axis-aligned rectangles and `lyon_tessellation` for arbitrary non-rectangular polygons and path strokes, keeping `SREF`/`AREF` hierarchy as **GPU instances** without flattening polygons.
+  - Spatial R-tree (`rust/src/spatial.rs` via `rstar`) for viewport AABB culling of both instanced cell geometry and text/node overlays, with automatic spatial chunking for large flat cells.
+  - `wgpu` instanced renderer (`rust/src/renderer.rs` + `rust/src/shader.wgsl`) with WebGPU primary backend, automatic WebGL2 fallback, floating-origin `f64` view coordinates, and a GPU layer visibility bitmask & color uniform buffer (instant layer toggles without re-uploading geometry).
+- **Responsive UI (`editor/`)**:
+  - Heavy parsing & tessellation is offloaded to a Web Worker (`editor/worker.js`) with zero-copy `ArrayBuffer` scene transfer to the main-thread `wgpu` renderer (`editor/gpu.ts`, `editor/main.ts`), preserving `editor/sync.ts`, toolbar controls, layer toggles, `fitView`, a transparent 2D text/node overlay canvas, and an automatic Canvas 2D fallback (`editor/render.ts`).
+
+## Building & Verifying
+
+```sh
+# Run Rust unit tests (prepend $HOME/.cargo/bin if Homebrew rustc lacks wasm32-unknown-unknown)
+PATH="$HOME/.cargo/bin:$PATH" cargo test --manifest-path rust/Cargo.toml
+
+# Build WASM package into editor/pkg/
+(cd rust && PATH="$HOME/.cargo/bin:$PATH" wasm-pack build --target web --release --out-dir ../editor/pkg)
+
+# Verify the Orca plugin
+orca plugin validate . --json
+orca plugin check . --json
+orca plugin test . --json
+```
