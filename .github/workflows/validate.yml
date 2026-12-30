@@ -1,0 +1,69 @@
+name: Validate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: validate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    name: Rust, WASM & TypeScript Validation
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain (with wasm32-unknown-unknown)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
+      - name: Run Rust unit tests
+        run: cargo test --manifest-path rust/Cargo.toml
+
+      - name: Install wasm-pack
+        run: curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
+
+      - name: Build WASM release bundle
+        working-directory: rust
+        run: |
+          wasm-pack build --target web --release --out-dir ../editor/pkg
+          test -f ../editor/pkg/gds_preview_wasm.js
+          test -f ../editor/pkg/gds_preview_wasm_bg.wasm
+          test -f ../editor/pkg/gds_preview_wasm.d.ts
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Validate plugin manifest
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const assert = require("node:assert/strict");
+            const m = JSON.parse(fs.readFileSync("orca-plugin.json", "utf8"));
+            assert.equal(m.manifestVersion, 2);
+            assert.ok(m.id && !m.id.startsWith("orca-"), "manifest id must not start with orca-");
+            assert.equal(m.execution, "sandboxed-ui");
+            const editor = m.contributes?.customEditors?.[0];
+            assert.ok(editor, "customEditors[0] must be defined");
+            assert.ok(fs.existsSync(editor.entry), "editor entry file must exist");
+            for (const ext of [".gds", ".gds2", ".gdsii", ".oas"]) {
+              assert.ok(editor.extensions.includes(ext), `missing extension ${ext}`);
+            }
+            console.log(`Manifest OK: ${m.id}@${m.version} (${editor.extensions.join(", ")})`);
+          '
+
+      - name: Run Node / TypeScript tests
+        run: node .github/scripts/run-tests.mjs

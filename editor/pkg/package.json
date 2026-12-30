@@ -1,0 +1,17 @@
+{
+  "name": "gds-preview-wasm",
+  "type": "module",
+  "description": "Strict GDSII and OASIS (SEMI P39) parser, lyon tessellator, R-tree spatial index, and wgpu renderer for Orca GDS Preview",
+  "version": "0.2.0",
+  "license": "MIT",
+  "files": [
+    "gds_preview_wasm_bg.wasm",
+    "gds_preview_wasm.js",
+    "gds_preview_wasm.d.ts"
+  ],
+  "main": "gds_preview_wasm.js",
+  "types": "gds_preview_wasm.d.ts",
+  "sideEffects": [
+    "./snippets/*"
+  ]
+}
