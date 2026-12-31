@@ -22,7 +22,7 @@ pub fn is_oasis_magic(bytes: &[u8]) -> bool {
 #[inline]
 pub fn is_oasis_filename(name: &str) -> bool {
     let lower = name.trim().to_ascii_lowercase();
-    lower == "oas" || lower == ".oas" || lower.ends_with(".oas")
+    lower == "oas" || lower == "oasis" || lower.ends_with(".oas") || lower.ends_with(".oasis")
 }
 
 struct OasisReader<'a> {
@@ -1227,7 +1227,45 @@ pub fn parse_oasis(bytes: &[u8]) -> Result<Layout, String> {
                 if r.in_cblock() {
                     return Err("OASIS END record cannot appear inside a CBLOCK.".to_string());
                 }
-                // END record: finalize current cell and finish parsing.
+                // END occupies exactly 256 bytes including its record ID.  The
+                // optional table offsets are present here when START says so.
+                let end_start = r.pos - 1;
+                if offset_flag == 1 {
+                    for _ in 0..6 {
+                        let strict = r.read_uint()?;
+                        if strict > 1 { return Err("Invalid OASIS table strict flag.".into()); }
+                        let _ = r.read_uint()?;
+                    }
+                }
+                let padding_len = usize::try_from(r.read_uint()?)
+                    .map_err(|_| "OASIS END padding length overflow.".to_string())?;
+                r.skip_exact(padding_len)?;
+                let scheme = r.read_uint()?;
+                let signature_end = r.pos;
+                match scheme {
+                    0 => {},
+                    1 | 2 => {
+                        let expected = u32::from_le_bytes(r.read_fixed::<4>()?);
+                        let data = &bytes[OASIS_MAGIC.len()..signature_end];
+                        let actual = if scheme == 2 {
+                            data.iter().fold(0u32, |sum, &b| sum.wrapping_add(b as u32))
+                        } else {
+                            let mut crc = !0u32;
+                            for &byte in data {
+                                crc ^= byte as u32;
+                                for _ in 0..8 {
+                                    crc = (crc >> 1) ^ (0xedb88320 & (0u32.wrapping_sub(crc & 1)));
+                                }
+                            }
+                            !crc
+                        };
+                        if actual != expected { return Err("OASIS END validation signature mismatch.".into()); }
+                    },
+                    _ => return Err("Unsupported OASIS END validation scheme.".into()),
+                }
+                if r.pos - end_start != 256 || r.pos != bytes.len() {
+                    return Err("Invalid OASIS END length or trailing bytes.".into());
+                }
                 if let Some(c) = current_cell.take() {
                     raw_cells.push(c);
                 }
@@ -1856,7 +1894,7 @@ pub fn parse_oasis(bytes: &[u8]) -> Result<Layout, String> {
                 r.skip_string()?;
             }
             33 => {
-                // XGEOMETRY
+                // XGEOMETRY carries application-defined geometry; consume its payload without rendering it.
                 let info = r.read_u8()?;
                 let _ = r.read_uint()?;
                 if (info & 0x01) != 0 {

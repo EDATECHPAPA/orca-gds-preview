@@ -1336,7 +1336,9 @@ mod tests {
         for _ in 0..12 {
             oas_uint(buf, 0);
         }
-        oas_str(buf, ""); // padding
+        // 1 byte ID + 12 offsets + 2-byte length + 240 padding + 1 scheme = 256.
+        oas_uint(buf, 240);
+        buf.extend_from_slice(&[0; 240]);
         oas_uint(buf, 0); // validation scheme = none
     }
 
@@ -1667,6 +1669,35 @@ mod tests {
             .pick_at(&compiled, 85.0, 105.0, 2.0, |_| true)
             .expect("expected repeated rect hit");
         assert_eq!(hit.bbox, [80.0, 100.0, 90.0, 110.0]);
+    }
+
+    #[test]
+    fn oasis_end_validation_and_trailing_data() {
+        use crate::oasis::parse_oasis;
+        let mut file = oas_start(1000);
+        file.push(14);
+        oas_str(&mut file, "TOP");
+        oas_end(&mut file);
+        assert!(parse_oasis(&file).is_ok());
+        let mut trailing = file.clone();
+        trailing.push(0);
+        assert!(parse_oasis(&trailing).is_err());
+        let mut truncated = file.clone();
+        truncated.pop();
+        assert!(parse_oasis(&truncated).is_err());
+        let end = file.len() - 256;
+        let mut checksum = file[..end].to_vec();
+        checksum.push(2);
+        checksum.extend_from_slice(&[0; 12]);
+        oas_uint(&mut checksum, 236);
+        checksum.extend_from_slice(&[0; 236]);
+        oas_uint(&mut checksum, 2);
+        let sum = checksum[b"%SEMI-OASIS\r\n".len()..].iter()
+            .fold(0u32, |sum, &byte| sum.wrapping_add(byte as u32));
+        checksum.extend_from_slice(&sum.to_le_bytes());
+        assert!(parse_oasis(&checksum).is_ok());
+        *checksum.last_mut().unwrap() ^= 1;
+        assert!(parse_oasis(&checksum).is_err());
     }
 
     #[test]

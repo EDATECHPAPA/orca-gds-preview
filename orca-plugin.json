@@ -8,5 +8,5 @@
   "engines": { "orca": ">=1.4.248" },
   "execution": "sandboxed-ui",
   "pluginApi": 1,
-  "contributes": { "customEditors": [{ "id": "gds-preview", "title": "GDS Preview", "extensions": [".gds", ".gds2", ".gdsii", ".oas"], "entry": "editor/main.ts", "contentKind": "bytes", "frame": "isolated" }] }
+  "contributes": { "customEditors": [{ "id": "gds-preview", "title": "GDS Preview", "extensions": [".gds", ".gds2", ".gdsii", ".oas", ".oasis"], "entry": "editor/main.ts", "contentKind": "bytes", "frame": "isolated" }] }
 }
