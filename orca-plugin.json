@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "gds-preview",
   "name": "GDS Preview",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "license": "MIT",
   "description": "View GDSII and OASIS layouts offline.",
   "engines": { "orca": ">=1.4.248" },
