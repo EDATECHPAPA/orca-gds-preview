@@ -22,7 +22,7 @@ pub fn is_oasis_magic(bytes: &[u8]) -> bool {
 #[inline]
 pub fn is_oasis_filename(name: &str) -> bool {
     let lower = name.trim().to_ascii_lowercase();
-    lower == "oas" || lower == ".oas" || lower.ends_with(".oas")
+    lower == "oas" || lower == "oasis" || lower.ends_with(".oas") || lower.ends_with(".oasis")
 }
 
 struct OasisReader<'a> {

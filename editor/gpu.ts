@@ -18,7 +18,7 @@ export type GpuBackend = 'webgpu' | 'webgl2'
 
 type WorkerResult =
   | { id: number; ok: true; buffer: ArrayBuffer }
-  | { id: number; ok: false; error: string }
+  | { id: number; ok: false; kind: 'initialization' | 'parse'; error: string }
 
 let wasmInitPromise: Promise<unknown> | null = null
 export function ensureWasmInit() {
@@ -67,7 +67,14 @@ export class GdsGpuController {
         if (!entry) return
         this.pending.delete(msg.id)
         if (msg.ok) entry.resolve(msg.buffer)
-        else entry.reject(new Error(msg.error))
+        else if (msg.kind === 'initialization') {
+          this.workerFailed = true
+          worker.terminate()
+          this.worker = null
+          entry.reject(new Error('Worker unavailable'))
+          for (const pending of this.pending.values()) pending.reject(new Error('Worker unavailable'))
+          this.pending.clear()
+        } else entry.reject(new Error(msg.error))
       }
       worker.onerror = () => {
         this.workerFailed = true
@@ -96,7 +103,11 @@ export class GdsGpuController {
       } catch (error) {
         this.pending.delete(id)
         this.workerFailed = true
-        reject(error instanceof Error ? error : new Error(String(error)))
+        worker.terminate()
+        this.worker = null
+        for (const pending of this.pending.values()) pending.reject(new Error('Worker unavailable'))
+        this.pending.clear()
+        reject(new Error('Worker unavailable'))
       }
     })
   }

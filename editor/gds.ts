@@ -23,7 +23,7 @@ export function isOasisBytes(input: ArrayBuffer | Uint8Array): boolean {
 export function isOasisFileType(fileType?: string): boolean {
   if (!fileType) return false
   const lower = fileType.trim().toLowerCase()
-  return lower === 'oas' || lower === '.oas' || lower.endsWith('.oas')
+  return lower === 'oas' || lower === 'oasis' || lower.endsWith('.oas') || lower.endsWith('.oasis')
 }
 
 export function detectLayoutFormat(input: ArrayBuffer | Uint8Array, fileType?: string): LayoutFormat {

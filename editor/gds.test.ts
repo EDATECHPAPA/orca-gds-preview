@@ -255,7 +255,7 @@ test('coalesces redraws, avoids backing reallocations and defers zero-size fit',
 
 test('registers all requested extensions and uses a flexible toolbar layout', () => {
   const manifest=JSON.parse(readFileSync('orca-plugin.json','utf8'))
-  assert.deepEqual(manifest.contributes.customEditors[0].extensions,['.gds','.gds2','.gdsii','.oas'])
+  assert.deepEqual(manifest.contributes.customEditors[0].extensions,['.gds','.gds2','.gdsii','.oas','.oasis'])
   const main=readFileSync('editor/main.ts','utf8')
   assert.ok(main.includes('#content{display:flex;flex:1;min-height:0}'))
   assert.ok(main.includes('if(pendingFit) fit()'))
@@ -624,6 +624,8 @@ test('OASIS (.oas) auto-detection, CBLOCK decompression, WASM compilation, inspe
   assert.equal(isOasisFileType('oas'), true)
   assert.equal(isOasisFileType('.OAS'), true)
   assert.equal(isOasisFileType('chip.oas'), true)
+  assert.equal(isOasisFileType('chip.OASIS'), true)
+  assert.equal(isOasisFileType('oasis'), true)
   assert.equal(isOasisFileType('gds'), false)
   assert.equal(detectLayoutFormat(oas), 'oasis')
   assert.equal(detectLayoutFormat(new Uint8Array(), 'oas'), 'oasis')
