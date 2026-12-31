@@ -18,6 +18,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Reject tracked non-image binaries
+        run: |
+          git ls-files -z | xargs -0 file --mime-type | awk '$NF !~ /^(text\/|application\/(json|xml|javascript|x-yaml|toml|x-empty)|image\/)/ { print; bad=1 } END { exit bad }'
+
       - name: Setup Rust toolchain (with wasm32-unknown-unknown)
         uses: dtolnay/rust-toolchain@stable
         with:

@@ -3,6 +3,7 @@ import { layerColors, palette, pathPoints, drawShape, drawOverlayItem, resizeBac
 import { parseGds, parseLayout, isOasisBytes, isOasisFileType, detectLayoutFormat, setOasisParser, layoutFromWasm, shapes, bounds, type RawWasmLayout } from './gds'
 import { start, decodeRaw } from './sync'
 import { readFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
 import { deflateRawSync } from 'node:zlib'
 import { initSync, compile_gds_scene, compile_layout_scene, parse_layout_for_2d, pick_in_compiled_scene, inspect_compiled_scene_hierarchy } from './pkg/gds_preview_wasm.js'
 import {
@@ -608,7 +609,8 @@ function oasisFixture(): Uint8Array {
   // END (2)
   out.push(2)
   for (let i = 0; i < 12; i++) oasUint(out, 0)
-  oasStr(out, '')
+  oasUint(out, 240)
+  out.push(...Array(240).fill(0))
   oasUint(out, 0)
   return Uint8Array.from(out)
 }
@@ -876,4 +878,51 @@ test('Depth truncation and Box mode fallback work consistently across Canvas 2D 
   assert.ok(main.includes('id="depth"') && main.includes('id="box-mode"'))
   assert.ok(main.includes('id="cell-search"') && main.includes('id="cell-tree"'))
   assert.ok(main.includes('id="toggle-cells"'))
+})
+
+test('opens an uncompressed OASIS rectangle without WASM and validates END', () => {
+  setOasisParser(null)
+  const out = Array.from(new TextEncoder().encode('%SEMI-OASIS\r\n'))
+  out.push(1); oasStr(out, '1.0'); out.push(0); oasUint(out, 1000); out.push(1)
+  out.push(14); oasStr(out, 'TOP')
+  out.push(20, 0x7b); oasUint(out, 1); oasUint(out, 2); oasUint(out, 20); oasUint(out, 10); oasInt(out, 3); oasInt(out, 4)
+  out.push(2, ...Array(12).fill(0)); oasUint(out, 240); out.push(...Array(240).fill(0), 0)
+  const bytes=Uint8Array.from(out), layout=parseLayout(bytes)
+  assert.equal(layout.top, 'TOP')
+  assert.deepEqual(layout.layers, ['1:2'])
+  assert.deepEqual(bounds(shapes(layout, 'TOP')), [3, 4, 23, 14])
+  assert.throws(() => parseLayout(bytes.subarray(0, bytes.length-1)), /OASIS/)
+  assert.throws(() => parseLayout(Uint8Array.from([...bytes, 0])), /trailing/)
+})
+
+test('worker initialization errors fall back, while parse errors propagate', async () => {
+  const { GdsGpuController } = await import('./gpu')
+  const previous = globalThis.Worker
+  let kind: 'initialization' | 'parse' = 'initialization'
+  class FakeWorker {
+    onmessage: ((event: {data: unknown}) => void) | null = null
+    onerror: (() => void) | null = null
+    postMessage(message: {id:number}) { queueMicrotask(() => this.onmessage?.({data:{id:message.id,ok:false,kind,error:'test failure'}})) }
+    terminate() {}
+  }
+  globalThis.Worker = FakeWorker as unknown as typeof Worker
+  const make = () => Object.assign(Object.create(GdsGpuController.prototype), {
+    worker: null, workerFailed: false, nextReqId: 1, pending: new Map(),
+    engine: { load_layout_bytes: () => ({top:'TOP',cells:['TOP'],layers:[],units:[]}) },
+  }) as GdsGpuController
+  try {
+    assert.equal((await make().loadBytes(new Uint8Array([1]))).top, 'TOP')
+    kind='parse'
+    await assert.rejects(make().loadBytes(new Uint8Array([1])), /test failure/)
+  } finally { globalThis.Worker=previous }
+})
+
+
+test('tracked files contain no non-image binary', () => {
+  const paths=execFileSync('git',['ls-files','-z']).toString().split('\0').filter(Boolean)
+  const bad=paths.filter(path => {
+    const mime=execFileSync('file',['-b','--mime-type','--',path]).toString().trim()
+    return !/^(text\/|application\/(json|xml|javascript|x-yaml|toml|x-empty)|image\/)/.test(mime)
+  })
+  assert.deepEqual(bad, [])
 })

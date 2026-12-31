@@ -5,3 +5,5 @@ rust/target/
 editor/pkg/.gitignore
 *.tgz
 .DS_Store
+
+*.wasm

@@ -1,3 +1,4 @@
+import { parseOasis } from './oasis'
 export type Point = [number, number]
 export type Element = { kind: string; layer: number; datatype: number; xy: Point[]; width: number; name: string; text: string; reflect: boolean; mag: number; angle: number; cols: number; rows: number; absoluteMag: boolean; absoluteAngle: boolean; pathType: number; beginExt: number; endExt: number }
 export type Layout = { cells: Map<string, Element[]>; layers: string[]; top: string; units: number[] }
@@ -40,8 +41,7 @@ export function layoutFromWasm(raw: RawWasmLayout): Layout {
 export function parseLayout(input: ArrayBuffer | Uint8Array, fileType?: string): Layout {
   const bytes = input instanceof Uint8Array ? input : new Uint8Array(input)
   if (detectLayoutFormat(bytes, fileType) === 'oasis') {
-    if (!oasisParser) throw new Error('OASIS parser requires the WASM module to be initialized.')
-    return oasisParser(bytes, fileType)
+    return oasisParser ? oasisParser(bytes, fileType) : parseOasis(bytes)
   }
   return parseGds(bytes)
 }
