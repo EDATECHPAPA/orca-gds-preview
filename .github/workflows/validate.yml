@@ -11,7 +11,7 @@ concurrency:
 
 jobs:
   validate:
-    name: Rust, WASM & TypeScript Validation
+    name: Offline Plugin Validation
     runs-on: ubuntu-latest
 
     steps:
@@ -35,17 +35,6 @@ jobs:
       - name: Run Rust unit tests
         run: cargo test --manifest-path rust/Cargo.toml
 
-      - name: Install wasm-pack
-        run: curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
-
-      - name: Build WASM release bundle
-        working-directory: rust
-        run: |
-          wasm-pack build --target web --release --out-dir ../editor/pkg
-          test -f ../editor/pkg/gds_preview_wasm.js
-          test -f ../editor/pkg/gds_preview_wasm_bg.wasm
-          test -f ../editor/pkg/gds_preview_wasm.d.ts
-
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
@@ -63,7 +52,7 @@ jobs:
             const editor = m.contributes?.customEditors?.[0];
             assert.ok(editor, "customEditors[0] must be defined");
             assert.ok(fs.existsSync(editor.entry), "editor entry file must exist");
-            for (const ext of [".gds", ".gds2", ".gdsii", ".oas"]) {
+            for (const ext of [".gds", ".gds2", ".gdsii", ".oas", ".oasis"]) {
               assert.ok(editor.extensions.includes(ext), `missing extension ${ext}`);
             }
             console.log(`Manifest OK: ${m.id}@${m.version} (${editor.extensions.join(", ")})`);

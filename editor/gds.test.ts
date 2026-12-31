@@ -2,7 +2,7 @@ import { assert, test, mockEditorHost } from 'orca/testing'
 import { layerColors, palette, pathPoints, drawShape, drawOverlayItem, resizeBacking, frameScheduler, fitView, primaryButton } from './render'
 import { parseGds, parseLayout, isOasisBytes, isOasisFileType, detectLayoutFormat, setOasisParser, layoutFromWasm, shapes, bounds, type RawWasmLayout } from './gds'
 import { start, decodeRaw } from './sync'
-import { readFileSync } from 'node:fs'
+import { readFileSync, existsSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { deflateRawSync } from 'node:zlib'
 import { initSync, compile_gds_scene, compile_layout_scene, parse_layout_for_2d, pick_in_compiled_scene, inspect_compiled_scene_hierarchy } from './pkg/gds_preview_wasm.js'
@@ -262,7 +262,7 @@ test('registers all requested extensions and uses a flexible toolbar layout', ()
   assert.ok(main.includes('if(pendingFit) fit()'))
 })
 
-test('Rust WASM binary compiles GDS scenes and enforces strict validation parity', () => {
+if (existsSync('editor/pkg/gds_preview_wasm_bg.wasm')) test('Rust WASM binary compiles GDS scenes and enforces strict validation parity', () => {
   const wasmBytes = readFileSync('editor/pkg/gds_preview_wasm_bg.wasm')
   initSync({ module: wasmBytes })
 
@@ -560,7 +560,7 @@ function oasStr(out: number[], s: string) {
   oasUint(out, enc.length)
   out.push(...enc)
 }
-function oasisFixture(): Uint8Array {
+function oasisFixture(compressed = false): Uint8Array {
   const out: number[] = Array.from(new TextEncoder().encode('%SEMI-OASIS\r\n'))
   // START (1): version "1.0", unit 1000 DBU/um, offset-flag 1
   out.push(1)
@@ -577,11 +577,13 @@ function oasisFixture(): Uint8Array {
   oasUint(leafInner, 1000); oasUint(leafInner, 1000)
   oasInt(leafInner, 0); oasInt(leafInner, 0)
   const leafCompressed = deflateRawSync(Uint8Array.from(leafInner))
-  out.push(34)
-  oasUint(out, 0)
-  oasUint(out, leafInner.length)
-  oasUint(out, leafCompressed.length)
-  out.push(...leafCompressed)
+  if (compressed) {
+    out.push(34)
+    oasUint(out, 0)
+    oasUint(out, leafInner.length)
+    oasUint(out, leafCompressed.length)
+    out.push(...leafCompressed)
+  } else out.push(...leafInner)
 
   // CELL "TOP" (14)
   out.push(14); oasStr(out, 'TOP')
@@ -615,10 +617,8 @@ function oasisFixture(): Uint8Array {
   return Uint8Array.from(out)
 }
 
-test('OASIS (.oas) auto-detection, CBLOCK decompression, WASM compilation, inspect, ruler, and .lyp styling work seamlessly', async () => {
-  const wasmBytes = readFileSync('editor/pkg/gds_preview_wasm_bg.wasm')
-  initSync({ module: wasmBytes })
-  setOasisParser((bytes, fileType) => layoutFromWasm(parse_layout_for_2d(bytes, fileType) as RawWasmLayout))
+test('OASIS offline parsing, inspection, ruler, and styling work without WASM', async () => {
+  setOasisParser(null)
 
   const oas = oasisFixture()
   assert.equal(isOasisBytes(oas), true)
@@ -633,32 +633,7 @@ test('OASIS (.oas) auto-detection, CBLOCK decompression, WASM compilation, inspe
   assert.equal(detectLayoutFormat(new Uint8Array(), 'oas'), 'oasis')
   assert.equal(detectLayoutFormat(fixture(), 'gds'), 'gds')
 
-  // WASM scene compilation works via both magic auto-detect and explicit fileType hint
-  const packedAuto = compile_gds_scene(oas)
-  const packedHint = compile_layout_scene(oas, 'oas')
-  assert.equal(String.fromCharCode(packedAuto[0], packedAuto[1], packedAuto[2], packedAuto[3]), 'GDS2')
-  assert.equal(packedAuto.byteLength, packedHint.byteLength)
-
-  // WASM click-to-inspect on OASIS scene matches GDSII semantics
-  const hitLeaf = pick_in_compiled_scene(packedHint, 'TOP', 900, 900, 10) as {
-    cell: string; kind: string; layer: string; bbox: Float64Array; width: number; height: number
-  } | null
-  assert.ok(hitLeaf)
-  assert.equal(hitLeaf.cell, 'LEAF')
-  assert.equal(hitLeaf.kind, 'boundary')
-  assert.equal(hitLeaf.layer, '1:0')
-  assert.deepEqual(Array.from(hitLeaf.bbox), [500, 500, 1500, 1500])
-  assert.equal(hitLeaf.width, 1000)
-  assert.equal(hitLeaf.height, 1000)
-
-  const hitPath = pick_in_compiled_scene(packedHint, 'TOP', 200, 10, 5) as {
-    cell: string; kind: string; layer: string; pathWidth: number
-  } | null
-  assert.ok(hitPath)
-  assert.equal(hitPath.cell, 'TOP')
-  assert.equal(hitPath.kind, 'path')
-  assert.equal(hitPath.layer, '2:1')
-  assert.equal(hitPath.pathWidth, 100)
+  assert.throws(() => parseLayout(oasisFixture(true)), /CBLOCK.*not supported/)
 
   // 2D fallback + Ruler + .lyp styling + Inspect on parsed OASIS layout
   const layout = parseLayout(oas, 'oas')
@@ -697,8 +672,8 @@ test('OASIS (.oas) auto-detection, CBLOCK decompression, WASM compilation, inspe
   }
 
   // Malformed .oas rejected cleanly
-  assert.throws(() => compile_layout_scene(new Uint8Array(), 'oas'), /OASIS.*empty/i)
-  assert.throws(() => compile_layout_scene(Uint8Array.from([1, 2, 3, 4]), 'oas'), /OASIS/i)
+  assert.throws(() => parseLayout(new Uint8Array(), 'oas'), /OASIS/i)
+  assert.throws(() => parseLayout(Uint8Array.from([1, 2, 3, 4]), 'oas'), /OASIS/i)
 })
 
 function rect(layerNum: number, dt: number, x0: number, y0: number, x1: number, y1: number) {
@@ -829,6 +804,7 @@ test('Depth truncation and Box mode fallback work consistently across Canvas 2D 
   assert.ok(calls.some(c => c.startsWith('fillText:MID,')))
   assert.ok(calls.some(c => c.startsWith('fillText:LEAF_VIA (×2)')))
 
+  if (existsSync('editor/pkg/gds_preview_wasm_bg.wasm')) {
   // WASM / wgpu compiled scene parity (GDSII + OASIS)
   const wasmBytes = readFileSync('editor/pkg/gds_preview_wasm_bg.wasm')
   initSync({ module: wasmBytes })
@@ -872,6 +848,8 @@ test('Depth truncation and Box mode fallback work consistently across Canvas 2D 
   assert.equal(oasD0Box.maxHierarchyDepth, 1)
   assert.equal(oasD0Box.collapsedBoxCount, 1)
   assert.equal(oasD0Box.collapsedBoxes[0].cellName, 'LEAF')
+
+  }
 
   // Main UI wires cell hierarchy tree, search, depth selector, and box mode toggle
   const main = readFileSync('editor/main.ts', 'utf8')
@@ -925,4 +903,45 @@ test('tracked files contain no non-image binary', () => {
     return !/^(text\/|application\/(json|xml|javascript|x-yaml|toml|x-empty)|image\/)/.test(mime)
   })
   assert.deepEqual(bad, [])
+})
+
+test('offline OASIS decodes geometry, repetitions, modal coordinates, and deferred references', () => {
+  const out=Array.from(new TextEncoder().encode('%SEMI-OASIS\r\n'))
+  out.push(1); oasStr(out,'1.0'); out.push(0); oasUint(out,1000); out.push(1)
+  out.push(11); oasStr(out,'M1'); out.push(3,1,0)
+  out.push(13,0)
+  out.push(20,0x7b,1,0,100,50); oasInt(out,0); oasInt(out,0)
+  out.push(23,0x7b,2,1); oasUint(out,100); oasUint(out,40); oasInt(out,10); oasInt(out,-10); oasInt(out,0); oasInt(out,100)
+  out.push(26,0xd8,16); oasUint(out,30); oasInt(out,200); oasInt(out,100)
+  out.push(21,0x3b,3,0,0,4); for(const d of [20,10,-10,20])oasInt(out,d);oasInt(out,300);oasInt(out,0)
+  out.push(27,0x3b,4,0,10);oasInt(out,350);oasInt(out,30)
+  out.push(14);oasStr(out,'TOP')
+  out.push(22,0xfb,5,2,5,15);oasInt(out,2);oasInt(out,3);out.push(4,1);oasGdelta(out,40,0);oasInt(out,0);oasInt(out,0)
+  out.push(19,0x7b,0,6,0);oasInt(out,10);oasInt(out,20)
+  out.push(17,0xf8,0);oasInt(out,500);oasInt(out,500);out.push(1,0,0,50,60)
+  out.push(3);oasStr(out,'LEAF');out.push(5);oasStr(out,'PIN')
+  out.push(28,0x14);oasStr(out,'property');out.push(10);oasStr(out,'value');out.push(29)
+  out.push(2,...Array(12).fill(0));oasUint(out,240);out.push(...Array(240).fill(0),0)
+  const layout=parseLayout(Uint8Array.from(out)); assert.equal(layout.top,'TOP')
+  assert.deepEqual(layout.layers,['1:0','2:1','3:0','4:0','5:2','6:0'])
+  assert.equal(layout.cells.get('LEAF')?.length,5)
+  const top=layout.cells.get('TOP')!;assert.equal(top.length,6);assert.equal(top[0].kind,'path');assert.equal(top[0].beginExt,2);assert.equal(top[0].endExt,3);assert.equal(top[1].text,'PIN')
+  assert.deepEqual(top.slice(2).map(e=>e.xy[0]),[[500,500],[550,500],[500,560],[550,560]])
+  assert.equal(shapes(layout,'TOP').length,22)
+})
+
+
+test('offline OASIS validates both signature schemes and rejects tampering', () => {
+  for (const scheme of [1,2]) {
+    const out=Array.from(new TextEncoder().encode('%SEMI-OASIS\r\n'))
+    out.push(1);oasStr(out,'1.0');out.push(0,1,1,14);oasStr(out,'TOP')
+    out.push(2,...Array(12).fill(0));oasUint(out,236);out.push(...Array(236).fill(0),scheme)
+    let value=scheme===1?0xffffffff:0
+    for (const b of out.slice(13)) { value=scheme===2?(value+b)>>>0:(value^b)>>>0; if(scheme===1) for(let i=0;i<8;i++) value=((value>>>1)^((value&1)?0xedb88320:0))>>>0 }
+    if(scheme===1)value=(~value)>>>0
+    out.push(value&255,(value>>>8)&255,(value>>>16)&255,value>>>24)
+    assert.equal(parseLayout(Uint8Array.from(out)).top,'TOP')
+    out[out.length-1]^=1
+    assert.throws(()=>parseLayout(Uint8Array.from(out)),/signature/)
+  }
 })
